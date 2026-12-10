@@ -45,18 +45,17 @@ client_groq = Groq(api_key=GROQ_API_KEY_ADMIN) if GROQ_API_KEY_ADMIN else None
 client_groq_cliente = Groq(api_key=GROQ_API_KEY_CLIENTE) if GROQ_API_KEY_CLIENTE else None
 
 def validar_turnstile(token):
-    # Secret Key de prueba oficial de Cloudflare Turnstile
-    SECRET_KEY = os.environ.get("TURNSTILE_SECRET_KEY", "")
+    SECRET_KEY = os.environ.get("TURNSTILE_SECRET_KEY", "").strip().strip('"').strip("'")
+    if not SECRET_KEY:
+        print("⚠️ TURNSTILE_SECRET_KEY está vacía en el entorno.")
+        return False
+
     url = "https://challenges.cloudflare.com/turnstile/v0/siteverify"
-    
-    payload = {
-        'secret': SECRET_KEY,
-        'response': token
-    }
-    
     try:
-        response = requests.post(url, data=payload, timeout=5)
+        response = requests.post(url, data={'secret': SECRET_KEY, 'response': token}, timeout=5)
         datos = response.json()
+        if not datos.get('success'):
+            print(f"❌ Cloudflare Turnstile rechazó el token: {datos}")
         return datos.get('success', False)
     except Exception as e:
         print(f"❌ Error al consultar servidor de Turnstile: {str(e)}")
@@ -189,6 +188,8 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
             'role': user_role,
             'user_id': user_obj.usu.usu_id
         }
+    
+    
 
 class CustomTokenObtainPairView(TokenObtainPairView):
     serializer_class = CustomTokenObtainPairSerializer
@@ -989,3 +990,85 @@ class PerfilUsuarioView(APIView):
             'fecha_nacimiento': usuario.usu_fechanacimiento.strftime('%Y-%m-%d') if usuario.usu_fechanacimiento else '',
             'fecha_nacimiento_bloqueada': bool(usuario.usu_fechanacimiento),
         }, status=status.HTTP_200_OK)
+        
+        
+# ==========================================
+# 12. ENDPOINTS EXCLUSIVOS PARA APP MÓVIL (SIN TURNSTILE)
+# ==========================================
+class MobileLoginView(APIView):
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        login_input = (
+            request.data.get("ususis_username")
+            or request.data.get("email")
+            or request.data.get("username")
+            or ""
+        ).strip()
+        password_input = request.data.get("password") or ""
+
+        if not login_input or not password_input:
+            return Response(
+                {"detail": "Ingresa tu correo/usuario y contraseña."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        user_obj = UsuarioSistema.objects.filter(
+            Q(ususis_username=login_input) | Q(usu__usu_email=login_input)
+        ).first()
+
+        if not user_obj:
+            return Response(
+                {"detail": "Usuario o correo no encontrado."},
+                status=status.HTTP_401_UNAUTHORIZED,
+            )
+
+        if not check_password(password_input, user_obj.password):
+            return Response(
+                {"detail": "Contraseña incorrecta."},
+                status=status.HTTP_401_UNAUTHORIZED,
+            )
+
+        if not user_obj.is_active:
+            return Response(
+                {"detail": "Tu cuenta está desactivada. Contacta al administrador."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        refresh = RefreshToken.for_user(user_obj)
+        usuario = user_obj.usu
+        user_role = (usuario.usu_rol or "cliente").strip().lower()
+
+        return Response(
+            {
+                "refresh": str(refresh),
+                "access": str(refresh.access_token),
+                "username": user_obj.ususis_username,
+                "nombre": f"{usuario.usu_nombres} {usuario.usu_apellidos}".strip(),
+                "email": usuario.usu_email or user_obj.ususis_username,
+                "role": user_role,
+                "user_id": usuario.usu_id,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+class ListaPaquetesView(APIView):
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    def get(self, request):
+        paquetes = Paquete.objects.all().order_by("paq_id")
+        data = [
+            {
+                "paq_id": p.paq_id,
+                "nombre": p.paq_nombre,
+                "precio": float(p.paq_precio or 0),
+                "descripcion": p.paq_descripcion or "",
+                "max_invitados": p.paq_maxinvitados,
+                "tiempo_horas": p.paq_tiempohoras or 5,
+            }
+            for p in paquetes
+        ]
+        return Response(data, status=status.HTTP_200_OK)

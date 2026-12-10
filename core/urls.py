@@ -32,7 +32,9 @@ from api.views import (
     BuscarLocalView,
     PerfilUsuarioView,
     RegistrarEventoView,
-    ListaDJsView
+    ListaDJsView,
+    MobileLoginView,
+    ListaPaquetesView,
 )
 
 urlpatterns = [
@@ -64,4 +66,7 @@ urlpatterns = [
     path('api/usuarios/', ListaUsuariosView.as_view(), name='lista_usuarios'),
     path('api/usuarios/<int:pk>/', ListaUsuariosView.as_view(), name='detalle_usuario'),
     path('api/djs/', ListaDJsView.as_view(), name='lista_djs'),
+    #Movil
+    path('api/mobile/login/', MobileLoginView.as_view(), name='mobile_login'),
+    path('api/paquetes/', ListaPaquetesView.as_view(), name='lista_paquetes'),
 ]

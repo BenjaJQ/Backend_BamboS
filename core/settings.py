@@ -126,6 +126,9 @@ REST_FRAMEWORK = {
     ],
     'DEFAULT_THROTTLE_RATES': {
         'anon': '1/min',  
+    },
+    'DEFAULT_THROTTLE_RATES': {
+        'anon': '30/min',
     }
 }
 

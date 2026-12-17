@@ -28,7 +28,10 @@ from api.views import (
     IAVistaPreviaView,        
     IADescargarExcelView,
     AIChatPublicoView,
+    #Para movil y web inicio de sesion------------------
     GoogleLoginView,
+    FacebookLoginView,
+    #---------------------------------------------
     BuscarLocalView,
     PerfilUsuarioView,
     RegistrarEventoView,

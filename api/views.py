@@ -803,70 +803,128 @@ class AIChatPublicoView(APIView):
             }, status=status.HTTP_200_OK)
             
 # ==========================================
-# 10. AUTENTICACIÓN CON GOOGLE OAUTH
+# 10. AUTENTICACIÓN SOCIAL (GOOGLE Y FACEBOOK - SSO)
 # ==========================================
+def _procesar_usuario_social(email, first_name, last_name):
+    email = (email or "").strip().lower()
+    if not email:
+        return None, ("No se pudo obtener el correo electrónico.", status.HTTP_400_BAD_REQUEST)
+
+    with transaction.atomic():
+        usu = Usuario.objects.filter(usu_email=email).first()
+        if not usu:
+            usu = Usuario.objects.create(
+                usu_nombres=first_name or "Usuario",
+                usu_apellidos=last_name or "---",
+                usu_email=email,
+                usu_rol="Cliente",
+                usu_tipodocumento="DNI",
+                usu_numdocumento="00000000",
+            )
+
+        user_obj = UsuarioSistema.objects.filter(usu=usu).first()
+        if not user_obj:
+            base_username = email.split("@")[0]
+            username = base_username
+            counter = 1
+            while UsuarioSistema.objects.filter(ususis_username=username).exists():
+                username = f"{base_username}{counter}"
+                counter += 1
+
+            user_obj = UsuarioSistema.objects.create(
+                ususis_username=username,
+                usu=usu,
+                ususis_estado="Activo",
+            )
+            user_obj.set_unusable_password()
+            user_obj.save()
+
+        if not user_obj.is_active:
+            return None, (
+                "Tu cuenta está desactivada. Contacta al administrador.",
+                status.HTTP_403_FORBIDDEN,
+            )
+
+    refresh = RefreshToken.for_user(user_obj)
+    user_role = (user_obj.usu.usu_rol or "cliente").strip().lower()
+
+    return {
+        "refresh": str(refresh),
+        "access": str(refresh.access_token),
+        "username": user_obj.ususis_username,
+        "nombre": f"{usu.usu_nombres} {usu.usu_apellidos}".strip(),
+        "email": usu.usu_email,
+        "role": user_role,
+        "user_id": usu.usu_id,
+    }, None
+
+
 class GoogleLoginView(APIView):
     authentication_classes = []
-    permission_classes = []
+    permission_classes = [AllowAny]
 
     def post(self, request):
-        token = request.data.get('token')
+        token = request.data.get("token")
         if not token:
-            return Response({"error": "Token de Google no proporcionado"}, status=status.HTTP_400_BAD_REQUEST)
+            return Response(
+                {"detail": "Token de Google no proporcionado."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
-        # Validar el token directamente con los servidores de Google
-        google_url = f"https://oauth2.googleapis.com/tokeninfo?id_token={token}"
-        res = requests.get(google_url)
+        res = requests.get(f"https://oauth2.googleapis.com/tokeninfo?id_token={token}", timeout=8)
+        if res.status_code != 200:
+            res = requests.get(
+                "https://www.googleapis.com/oauth2/v3/userinfo",
+                headers={"Authorization": f"Bearer {token}"},
+                timeout=8,
+            )
 
         if res.status_code != 200:
-            return Response({"error": "Token de Google inválido"}, status=status.HTTP_400_BAD_REQUEST)
+            return Response(
+                {"detail": "Token de Google inválido o expirado."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         user_data = res.json()
-        email = user_data.get('email')
-        first_name = user_data.get('given_name', '')
-        last_name = user_data.get('family_name', '')
+        payload, err = _procesar_usuario_social(
+            email=user_data.get("email"),
+            first_name=user_data.get("given_name", ""),
+            last_name=user_data.get("family_name", ""),
+        )
+        if err:
+            return Response({"detail": err[0]}, status=err[1])
+        return Response(payload, status=status.HTTP_200_OK)
 
-        if not email:
-            return Response({"error": "No se pudo obtener el correo de Google"}, status=status.HTTP_400_BAD_REQUEST)
 
-        # Buscar o crear el usuario en la base de datos
-        with transaction.atomic():
-            usu = Usuario.objects.filter(usu_email=email).first()
-            if not usu:
-                usu = Usuario.objects.create(
-                    usu_nombres=first_name,
-                    usu_apellidos=last_name,
-                    usu_email=email,
-                    usu_rol='cliente'
-                )
+class FacebookLoginView(APIView):
+    authentication_classes = []
+    permission_classes = [AllowAny]
 
-            user_obj = UsuarioSistema.objects.filter(usu=usu).first()
-            if not user_obj:
-                base_username = email.split('@')[0]
-                username = base_username
-                counter = 1
-                while UsuarioSistema.objects.filter(ususis_username=username).exists():
-                    username = f"{base_username}{counter}"
-                    counter += 1
+    def post(self, request):
+        token = request.data.get("token")
+        if not token:
+            return Response(
+                {"detail": "Token de Facebook no proporcionado."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
-                user_obj = UsuarioSistema.objects.create(
-                    ususis_username=username,
-                    usu=usu,
-                )
-                user_obj.set_unusable_password()
-                user_obj.save()
+        fb_url = f"https://graph.facebook.com/me?fields=id,first_name,last_name,email&access_token={token}"
+        res = requests.get(fb_url, timeout=8)
+        if res.status_code != 200:
+            return Response(
+                {"detail": "Token de Facebook inválido o expirado."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
-        # Generar tokens JWT del sistema
-        refresh = RefreshToken.for_user(user_obj)
-        user_role = user_obj.usu.usu_rol.lower() if user_obj.usu.usu_rol else 'cliente'
-
-        return Response({
-            'refresh': str(refresh),
-            'access': str(refresh.access_token),
-            'username': user_obj.ususis_username,
-            'role': user_role,
-            'user_id': user_obj.usu.usu_id
-        }, status=status.HTTP_200_OK)
+        fb_data = res.json()
+        payload, err = _procesar_usuario_social(
+            email=fb_data.get("email"),
+            first_name=fb_data.get("first_name", ""),
+            last_name=fb_data.get("last_name", ""),
+        )
+        if err:
+            return Response({"detail": err[0]}, status=err[1])
+        return Response(payload, status=status.HTTP_200_OK)
         
         
 # ==========================================
